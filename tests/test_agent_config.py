@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+
 import pytest
 from pydantic import ValidationError
 
 from agent.client import build_default_headers, build_extra_body
 from agent.config import AgentSettings, get_agent_settings
 
-
-from collections.abc import Generator
 
 @pytest.fixture(autouse=True)
 def clear_agent_settings_cache() -> Generator[None, None, None]:

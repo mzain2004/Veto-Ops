@@ -26,9 +26,9 @@ be able to inspect what will run before allowing it to reach infrastructure.
 Transparent, byte-preserving forwarding also matters because a security gateway
 should not silently rewrite agent intent or upstream responses.
 
-The current `/approve/` endpoint is a prototype release mechanism. It does not
-authenticate an operator or verify a signed approval, so it must not be treated
-as production-grade human authorization.
+Approving needs an operator API key with the approver or administrator role.
+An approval can also carry an HMAC signature, which is checked when present but
+is not required. See [Security Design](#security-design) for what is still open.
 
 ## Vision
 
@@ -67,8 +67,8 @@ flowchart LR
 | Veto Ops Proxy | FastAPI entry point that captures raw request bytes and coordinates classification, forwarding, or suspension. |
 | JSON-RPC Parser | Extracts the JSON-RPC version, request ID, method, and `params.name` tool identifier without changing the body. |
 | Classification Engine | Compares tool names with explicit read-only and mutating Kubernetes tool sets. |
-| Pending Request Store | Holds suspended requests, headers, fingerprints, metadata, and expiry times in process memory. |
-| Approval Service | Accepts a nonce through `POST /approve/` and requests execution of the stored payload. |
+| Pending Request Store | Holds suspended requests, headers, fingerprints, metadata, and expiry times in the database (SQLite by default). |
+| Approval Service | Authenticates the operator, claims the nonce once through `POST /approve/`, and requests execution of the stored payload. |
 | Execution Layer | Defines the backend interface, result model, factory, and error types. |
 | Kubernetes Executor | Sends stored raw bytes to the configured Kubernetes MCP server over HTTP. This is a transport implementation, not a Kubernetes workload controller. |
 | MCP Server | External upstream service that performs the actual tool operation. |
@@ -82,8 +82,8 @@ flowchart LR
    with a TTL, and answered with HTTP `202`.
 5. `POST /approve/` with the nonce loads the original request and passes its
    stored bytes and headers to the configured executor.
-6. A successful upstream execution removes the pending request. A failed
-   execution leaves it pending for another attempt until it expires.
+6. Once it has run, the request is marked completed or failed. Either way its nonce cannot be
+   used again, so a failed request must be sent again by the client.
 
 Unparseable requests, requests without a recognized tool name, and unknown tools
 currently follow the forwarding path. A default-deny policy is planned.
@@ -102,9 +102,16 @@ currently follow the forwarding path. A default-deny policy is planned.
 - [x] JSON-RPC inspection and MCP tool-name extraction
 - [x] Explicit read-only and mutating tool classification
 - [x] SHA-256 request fingerprinting and UUID4 nonce generation
-- [x] Thread-safe, TTL-aware in-memory pending request storage
+- [x] TTL-aware pending request storage in a database, with Alembic migrations
 - [x] Mutating-request suspension with HTTP `202` responses
-- [x] Approval endpoint that releases a pending request by nonce
+- [x] Approval endpoint that releases a pending request by nonce, with an atomic
+      claim so that concurrent approvals run it once
+- [x] Operator API keys with viewer, approver, and administrator roles
+- [x] Optional HMAC-signed approvals
+- [x] Audit events and approval history in the database
+- [x] Prometheus metrics and optional OpenTelemetry tracing
+- [x] Web approval dashboard (`frontend/`)
+- [x] Docker Compose deployment (`deploy/`)
 - [x] Execution interface, result model, backend factory, and error model
 - [x] Kubernetes MCP HTTP executor
 - [x] Unit and integration-style tests for configuration, parsing, forwarding,
@@ -113,32 +120,22 @@ currently follow the forwarding path. A default-deny policy is planned.
 
 ### Current limitations
 
-- Approval is unauthenticated and is based only on possession of a nonce.
-- HMAC verification is not implemented.
-- Pending state is process-local and is lost on restart.
-- Duplicate sequential approvals are rejected after successful execution, but
-  nonce claiming is not atomic across concurrent approval requests.
+- Approval signatures are checked only when the caller sends one.
+- `DEFAULT_ADMIN_APIKEY` and `SHARED_HMAC_SECRET` have public default values.
+  Set your own before anyone else can reach the service.
 - Unknown and invalid requests are forwarded rather than denied.
 - The tool policy is a static allowlist embedded in source code.
-- Retries are configurable but are not implemented by the executor.
-- No Kubernetes manifests or production deployment configuration are included.
+- There is no rate limiting.
+- No Kubernetes manifests are included.
 
 ## Planned Features
 
 The following capabilities are future work and are **not implemented**:
 
 - Redis-backed pending request storage
-- Persistent approval and audit database
-- HMAC-signed approval artifacts
-- Atomic nonce consumption and complete replay protection
-- Production authentication and authorization
-- Role-based access control (RBAC)
+- Mandatory signed approvals
 - Configurable policy engine and default-deny behavior
-- Multiple execution backends
-- Web approval dashboard
-- Searchable audit history
-- OpenTelemetry tracing
-- Prometheus metrics
+- Tamper-evident audit history
 - Rate limiting
 - High-availability deployment
 - Kubernetes deployment manifests and production hardening
@@ -148,29 +145,33 @@ The following capabilities are future work and are **not implemented**:
 ```text
 veto-ops/
 ├── app/
+│   ├── audit/                  # Audit event types and writer
+│   ├── database/               # SQLAlchemy models, repositories, and services
 │   ├── execution/              # Execution interface, models, factory, and Kubernetes backend
-│   ├── routes/                 # Proxy and approval HTTP routes
+│   ├── monitoring/             # Metrics and tracing
+│   ├── routes/                 # Proxy, approval, and monitoring HTTP routes
 │   ├── utils/                  # Reserved package for shared utilities
 │   ├── config.py               # Validated environment settings
-│   ├── crypto.py               # SHA-256 and UUID4 helpers
+│   ├── auth_models.py          # Operator roles and permissions
+│   ├── crypto.py               # SHA-256, UUID4, and HMAC helpers
 │   ├── dependencies.py         # FastAPI dependency providers
 │   ├── forwarder.py            # Transparent upstream HTTP forwarding
 │   ├── logger.py               # Structured logging configuration
 │   ├── main.py                 # FastAPI application entry point
 │   ├── models.py               # Pending and supporting data models
-│   ├── pending_store.py        # In-memory TTL pending store
+│   ├── pending_store.py        # Database-backed TTL pending store
 │   ├── rpc_parser.py           # Active JSON-RPC parser and classifier
 │   └── tool_policy.py          # Read-only and mutating tool sets
+├── agent/                      # Qwen agent that works through the proxy
+├── alembic/                    # Database migrations
+├── deploy/                     # Docker Compose stack and mock MCP server
+├── frontend/                   # Web approval dashboard
 ├── tests/                      # Pytest test suite
 ├── .env.example                # Example runtime environment
 ├── Dockerfile                 # Python 3.12 container image
 ├── pyproject.toml              # Pytest, Ruff, Black, isort, and mypy configuration
 └── requirements.txt            # Runtime and development dependencies
 ```
-
-`app/parser.py` and `app/security.py` are legacy placeholders retained in the
-current tree; the active implementations are `app/rpc_parser.py` and
-`app/crypto.py`.
 
 ## Development Phases
 
@@ -180,10 +181,10 @@ current tree; the active implementations are `app/rpc_parser.py` and
 | 2 — Transparent proxy | Completed | Byte-preserving HTTP forwarding and upstream error mapping. |
 | 3 — JSON-RPC inspection | Completed | Safe parsing, tool extraction, and read-only/mutating/unknown classification. |
 | 4 — Cryptographic execution guard | Completed | SHA-256 fingerprints, UUID4 nonces, TTL storage, and mutation suspension. |
-| 5 — Approval workflow | Prototype completed | Nonce-based approval route, successful-request removal, and duplicate sequential approval rejection. Authentication and signed approvals remain planned. |
+| 5 — Approval workflow | Completed | Nonce-based approval route, operator authentication and roles, and optional signatures. |
 | 6 — Execution framework | Completed | Executor abstraction, factory, result model, and Kubernetes MCP HTTP backend. |
-| 7 — Durable security controls | Upcoming | Persistent storage, authenticated approvals, HMAC verification, atomic replay protection, and policy enforcement. |
-| 8 — Operations and user experience | Upcoming | Audit UI, observability, rate limiting, deployment manifests, and HA operation. |
+| 7 — Durable security controls | In progress | Persistent storage, HMAC verification, and atomic replay protection are done. Policy enforcement remains. |
+| 8 — Operations and user experience | In progress | Dashboard, metrics, and tracing are done. Rate limiting, Kubernetes manifests, and HA operation remain. |
 
 ## Team Responsibilities
 
@@ -214,8 +215,6 @@ ownership is documented, the original work split is represented by role:
 | Docker | Reproducible service image |
 | Kubernetes MCP server | Configured upstream integration target; no cluster manifests are included |
 
-GitHub Actions is not currently configured.
-
 ## Getting Started
 
 ### Prerequisites
@@ -224,8 +223,8 @@ GitHub Actions is not currently configured.
 - An HTTP-accessible MCP server for end-to-end forwarding
 
 ```bash
-git clone https://github.com/mzain2004/aegis.git Veto Ops
-cd Veto Ops
+git clone https://github.com/mzain2004/Veto-Ops.git
+cd Veto-Ops
 python -m venv .venv
 ```
 
@@ -268,7 +267,10 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 9000
 | `GET /` | Service metadata |
 | `GET /health` | Basic health response |
 | `POST /` | MCP proxy, inspection, and suspension entry point |
-| `POST /approve/` | Prototype nonce-based release endpoint |
+| `POST /approve/` | Approve and run a pending request |
+| `GET /approve/pending`, `/approve/history`, `/approve/audit` | Pending requests, past approvals, and audit events |
+| `/approve/operators` | List, create, and remove operators |
+| `GET /metrics` | Prometheus metrics |
 | `GET /docs` | Swagger UI |
 | `GET /redoc` | ReDoc |
 
@@ -283,13 +285,19 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 9000
 | `PENDING_REQUEST_TTL_SECONDS` | `300` | Pending request lifetime |
 | `EXECUTION_BACKEND` | `kubernetes` | Executor selected by the factory |
 | `EXECUTION_TIMEOUT` | `10` | Executor HTTP timeout |
-| `EXECUTION_RETRIES` | `0` | Validated setting; retries are not yet implemented |
+| `EXECUTION_RETRIES` | `0` | Extra attempts by the executor |
 | `LOG_LEVEL` | `INFO` | Structured logging level |
 | `ENVIRONMENT` | `development` | Runtime environment label |
-| `SHARED_HMAC_SECRET` | Development value | Validated but reserved for future HMAC verification |
+| `SHARED_HMAC_SECRET` | Development value | Key for approval signatures: at least 16 characters |
+| `DATABASE_URL` | `sqlite:///./veto-ops.db` | Pending requests, operators, and audit events |
+| `AUTH_ENABLED` | `true` | When `false`, every caller is an administrator |
+| `ALLOW_ANONYMOUS_DEV` | `false` | When `true`, callers without a key are administrators. Development only |
+| `DEFAULT_ADMIN_USERNAME` | `admin` | First administrator |
+| `DEFAULT_ADMIN_APIKEY` | Public default | First administrator's API key. Always change it |
 | `NONCE_TTL` | `300` | Validated but currently superseded by `PENDING_REQUEST_TTL_SECONDS` |
 
-Do not use the example HMAC secret in a production environment.
+Send the API key as `Authorization: Api-Key <key>`. Never run with the default API
+key or HMAC secret where others can reach the service.
 
 ## Docker
 
@@ -335,27 +343,28 @@ These checks also run automatically in CI on every pull request via
 - **Immutable stored body:** Inspection operates on a decoded copy; suspended
   requests retain the original byte sequence for later execution.
 - **SHA-256 fingerprinting:** Each recognized mutating request is hashed before
-  storage. The fingerprint is recorded with the pending request; it is not yet
-  externally attested or revalidated at approval time.
+  storage. The fingerprint is recorded with the pending request and is part of
+  what an approval signature covers.
 - **Expiring nonce:** Each pending request receives a UUID4 identifier and is
   removed when its TTL expires.
 - **Approval gate:** Recognized mutating tools do not reach the upstream server
   on their initial call. A separate request to `/approve/` is required.
-- **Limited replay handling:** After a successful execution, the nonce is
-  removed and a later sequential approval receives HTTP `409`.
+- **Operator authentication and roles:** Approvals need an API key whose role
+  grants the approve permission. Viewers can only read.
+- **Signed approvals (optional):** A signature covers the approval ID, nonce, and
+  payload hash. A wrong signature is refused with HTTP `403`.
+- **Replay protection:** A nonce is claimed with one conditional database update,
+  so concurrent or repeated approvals receive HTTP `409`.
+- **Audit history:** Approvals, rejections, and executions are stored in the
+  database.
 
 ### Planned controls
 
-- **HMAC approval:** The configuration contains a reserved shared secret, but
-  the approval route does not accept or verify an HMAC signature.
-- **Complete replay protection:** Atomic nonce claim/consumption is needed to
-  prevent concurrent approvals from racing.
-- **Authenticated human approval:** Identity verification, RBAC, and an operator
-  review interface are not implemented.
+- **Mandatory signatures:** Approvals without a signature are currently accepted.
 - **Policy hardening:** Unknown requests currently pass through. A configurable,
   default-deny policy engine is planned.
-- **Durable auditability:** Structured operational logs exist, but there is no
-  persistent, tamper-evident approval or execution history.
+- **Tamper evidence:** Anyone who can write to the database can change the audit
+  history.
 
 Current behavior should be evaluated as a prototype mechanism, not as a
 production zero-trust guarantee.
@@ -366,16 +375,18 @@ production zero-trust guarantee.
 - [x] Transparent reverse proxy
 - [x] JSON-RPC parser and tool classification
 - [x] SHA-256 fingerprint and nonce guard
-- [x] In-memory pending request workflow
-- [x] Prototype approval endpoint
+- [x] Pending request workflow
+- [x] Approval endpoint
 - [x] Execution framework and Kubernetes MCP transport
-- [ ] Persistent pending and approval storage
-- [ ] HMAC-signed, authenticated approvals
-- [ ] Atomic replay protection
-- [ ] Configurable policy engine and RBAC
-- [ ] Audit history and web dashboard
-- [ ] OpenTelemetry and Prometheus observability
-- [ ] Rate limiting and production authentication
+- [x] Persistent pending and approval storage
+- [x] Operator authentication and RBAC
+- [x] Optional HMAC-signed approvals
+- [x] Atomic replay protection
+- [x] Audit history and web dashboard
+- [x] OpenTelemetry and Prometheus observability
+- [ ] Mandatory signed approvals
+- [ ] Configurable policy engine
+- [ ] Rate limiting
 - [ ] Kubernetes manifests and high-availability deployment
 
 ## Contributing

@@ -11,7 +11,6 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-
 READ_ONLY = {
     "kubectl_get",
     "kubectl_describe",

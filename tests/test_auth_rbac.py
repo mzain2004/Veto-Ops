@@ -1,4 +1,4 @@
-"""Comprehensive tests for Veto Ops Authentication and Role-Based Access Control (RBAC)."""
+"""Tests for Veto Ops authentication and role-based access control (RBAC)."""
 
 from __future__ import annotations
 

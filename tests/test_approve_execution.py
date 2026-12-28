@@ -145,7 +145,14 @@ def test_invalid_signature_is_rejected() -> None:
     store.add(pending)
 
     engine = MockExecutionEngine(
-        ExecutionResult(status_code=200, headers={}, body=b"{}", latency_ms=1, backend="kubernetes", success=True)
+        ExecutionResult(
+            status_code=200,
+            headers={},
+            body=b"{}",
+            latency_ms=1,
+            backend="kubernetes",
+            success=True,
+        )
     )
 
     app.dependency_overrides[dependencies.get_pending_store] = lambda: store
