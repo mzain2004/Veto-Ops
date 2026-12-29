@@ -1,4 +1,4 @@
-"""OpenTelemetry tracing, Correlation ID management, and TraceMiddleware for Veto Ops."""
+"""OpenTelemetry tracing, correlation IDs, and TraceMiddleware for Veto Ops."""
 
 from __future__ import annotations
 

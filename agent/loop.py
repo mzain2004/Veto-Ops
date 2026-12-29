@@ -151,9 +151,7 @@ class VetoOpsAgent:
         previous_response_id: str | None,
     ) -> Any:
         if self._client is None:
-            raise RuntimeError(
-                "VetoOpsAgent must be used as an async context manager"
-            )
+            raise RuntimeError("VetoOpsAgent must be used as an async context manager")
 
         kwargs: dict[str, Any] = {
             "model": self.settings.qwen_model,

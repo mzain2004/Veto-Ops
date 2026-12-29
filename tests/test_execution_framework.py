@@ -9,11 +9,10 @@ All tests use mocked HTTP transports — no real Kubernetes cluster required.
 
 from __future__ import annotations
 
-from typing import Any
-
 import asyncio
 import json
 from dataclasses import FrozenInstanceError
+from typing import Any
 
 import httpx
 import pytest

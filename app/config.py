@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     @field_validator("shared_hmac_secret")
     @classmethod
     def validate_shared_hmac_secret(cls, value: str) -> str:
-        """Keep the future HMAC secret non-empty and minimally strong."""
+        """Keep the HMAC secret non-empty and minimally strong."""
 
         secret = value.strip()
         if len(secret) < 16:
