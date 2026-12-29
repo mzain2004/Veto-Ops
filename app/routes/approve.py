@@ -8,19 +8,31 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.auth_models import OperatorCreate, OperatorSchema, Permission
+from app.auth_models import (
+    ROLE_PERMISSIONS,
+    OperatorCreate,
+    OperatorSchema,
+    Permission,
+    UserRole,
+)
 from app.config import Settings
 from app.crypto import verify_hmac
-from app.database.models import OperatorModel
+from app.database.models import (
+    ExecutionRecordModel,
+    OperatorModel,
+    PendingRequestModel,
+)
 from app.dependencies import (
+    get_current_operator,
     get_db,
     get_execution_engine,
     get_pending_store,
@@ -323,6 +335,23 @@ async def approve_entrypoint(
     exec_id = getattr(result, "execution_id", None) or str(uuid.uuid4())
     structlog.contextvars.bind_contextvars(execution_id=exec_id)
 
+    # Keep a record of the run for the history
+    finished_at = datetime.now(UTC).replace(tzinfo=None)
+    db.add(
+        ExecutionRecordModel(
+            execution_id=exec_id,
+            approval_id=claimed_request.approval_id,
+            status="completed" if result.success else "failed",
+            backend=result.backend,
+            started_at=finished_at - timedelta(milliseconds=exec_latency_ms),
+            completed_at=finished_at,
+            duration_ms=int(exec_latency_ms),
+            http_status=result.status_code,
+            error_type=result.error_type,
+        )
+    )
+    db.commit()
+
     # 7. Complete or Fail transition
     if result.success:
         pending_store.mark_completed(nonce, operator_id=current_operator.id)
@@ -403,6 +432,103 @@ async def approve_entrypoint(
     return response
 
 
+class RejectionRequest(BaseModel):
+    """An operator's decision that a pending request must not run."""
+
+    nonce: str = Field(min_length=1)
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/reject")
+async def reject_entrypoint(
+    rejection: RejectionRequest,
+    pending_store: Annotated[PendingRequestStore, Depends(get_pending_store)],
+    current_operator: Annotated[
+        OperatorModel, Depends(require_permission(Permission.APPROVE_REQUEST))
+    ],
+) -> dict[str, str]:
+    """Refuse a pending request. It can't be approved afterwards."""
+    from app.monitoring.metrics import monitoring_service
+
+    approval_id, error = pending_store.reject(
+        rejection.nonce,
+        operator_username=current_operator.username,
+        operator_id=current_operator.id,
+        reason=rejection.reason.strip(),
+    )
+    if approval_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This request has expired or never existed"
+                if error == "not_found"
+                else "This request has already been decided"
+            ),
+        )
+
+    execution_metrics.record_rejected()
+    monitoring_service.increment("approvals_rejected")
+    LOGGER.info(
+        "State transition",
+        approval_id=approval_id,
+        transition="pending -> rejected",
+    )
+    return {"status": "rejected", "approval_id": approval_id}
+
+
+@router.get("/me")
+async def get_me(
+    current_operator: Annotated[OperatorModel, Depends(get_current_operator)],
+) -> dict[str, Any]:
+    """Say who the caller is and what they may do."""
+    return {
+        "id": current_operator.id,
+        "username": current_operator.username,
+        "display_name": current_operator.display_name,
+        "role": current_operator.role,
+        "permissions": sorted(ROLE_PERMISSIONS[UserRole(current_operator.role)]),
+    }
+
+
+def _outcome(request: PendingRequestModel) -> str:
+    """The state of a decided request, also after cleanup has archived it."""
+    if request.rejected_at:
+        return "rejected"
+    if request.completed_at:
+        return "completed"
+    if request.failed_at:
+        return "failed"
+    return request.status
+
+
+@router.get("/decisions")
+async def get_decisions(
+    db: Annotated[Session, Depends(get_db)],
+    current_operator: Annotated[
+        OperatorModel, Depends(require_permission(Permission.VIEW_HISTORY))
+    ],
+) -> list[dict[str, Any]]:
+    """List the requests that were approved or rejected, latest first."""
+    from app.database.repositories import PendingRepository
+
+    decisions = []
+    for m in PendingRepository(db).get_decided():
+        decided_at = m.rejected_at or m.approved_at
+        decisions.append(
+            {
+                "approval_id": m.approval_id,
+                "tool": m.tool,
+                "namespace": m.namespace,
+                "resource": m.resource,
+                "outcome": _outcome(m),
+                "decided_by": m.rejected_by or m.approved_by,
+                "decided_at": decided_at.isoformat() if decided_at else None,
+                "reason": m.rejection_reason,
+            }
+        )
+    return decisions
+
+
 @router.get("/pending", tags=["approve"])
 async def get_pending(
     db: Annotated[Session, Depends(get_db)],
@@ -432,6 +558,9 @@ async def get_pending(
                     "created_at": m.created_at.isoformat(),
                     "expires_at": m.expires_at.isoformat(),
                     "status": m.status,
+                    "payload_hash": m.payload_hash,
+                    # What would run. An operator can't judge a request without it
+                    "payload": m.raw_payload.decode("utf-8", errors="replace"),
                 }
             )
     return active_models

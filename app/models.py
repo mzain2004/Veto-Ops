@@ -19,6 +19,7 @@ class RequestStatus(StrEnum):
     EXECUTING = "executing"
     COMPLETED = "completed"
     FAILED = "failed"
+    REJECTED = "rejected"
 
 
 class PendingRequest(BaseModel):

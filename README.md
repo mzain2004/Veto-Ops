@@ -82,6 +82,7 @@ flowchart LR
    with a TTL, and answered with HTTP `202`.
 5. `POST /approve/` with the nonce loads the original request and passes its
    stored bytes and headers to the configured executor.
+   `POST /approve/reject` refuses it instead, and it can never run.
 6. Once it has run, the request is marked completed or failed. Either way its nonce cannot be
    used again, so a failed request must be sent again by the client.
 
@@ -107,10 +108,11 @@ currently follow the forwarding path. A default-deny policy is planned.
 - [x] Approval endpoint that releases a pending request by nonce, with an atomic
       claim so that concurrent approvals run it once
 - [x] Operator API keys with viewer, approver, and administrator roles
+- [x] Refusing a request, with a reason, so that it can never run
 - [x] Optional HMAC-signed approvals
 - [x] Audit events and approval history in the database
 - [x] Prometheus metrics and optional OpenTelemetry tracing
-- [x] Web approval dashboard (`frontend/`)
+- [x] Web approval dashboard (`frontend/`), served by the proxy at `/app/`
 - [x] Docker Compose deployment (`deploy/`)
 - [x] Execution interface, result model, backend factory, and error model
 - [x] Kubernetes MCP HTTP executor
@@ -251,6 +253,16 @@ uvicorn app.main:app --reload
 On PowerShell, use `Copy-Item .env.example .env` instead of `cp` if the `cp`
 alias is unavailable.
 
+The database tables are created on the first start and updated on later ones.
+
+To use the dashboard, build it once and open `http://127.0.0.1:8000/app/`:
+
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
 The local API is available at `http://127.0.0.1:8000` when started with the
 command above. `PROXY_PORT` is used by the application configuration and Docker
 defaults, but Uvicorn CLI options control the development server bind address.
@@ -267,8 +279,12 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 9000
 | `GET /` | Service metadata |
 | `GET /health` | Basic health response |
 | `POST /` | MCP proxy, inspection, and suspension entry point |
+| `GET /app/` | Dashboard, when it has been built |
 | `POST /approve/` | Approve and run a pending request |
-| `GET /approve/pending`, `/approve/history`, `/approve/audit` | Pending requests, past approvals, and audit events |
+| `POST /approve/reject` | Refuse a pending request, with an optional reason |
+| `GET /approve/pending` | Pending requests, with exactly what each would run |
+| `GET /approve/decisions`, `/approve/history`, `/approve/audit` | Approved and refused requests, runs, and audit events |
+| `GET /approve/me` | Who the caller is and what they may do |
 | `/approve/operators` | List, create, and remove operators |
 | `GET /metrics` | Prometheus metrics |
 | `GET /docs` | Swagger UI |

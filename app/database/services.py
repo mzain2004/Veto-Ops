@@ -183,7 +183,7 @@ class ApprovalService:
             return None, "not_found"
 
         # Check if already processed
-        if req.status in ("completed", "failed"):
+        if req.status in ("completed", "failed", "rejected"):
             return None, "already_processed"
 
         # Check if expired
@@ -504,7 +504,7 @@ class CleanupService:
 
         # 2. Archive completed or failed requests (mark status as archived)
         stmt_completed = select(PendingRequestModel).where(
-            PendingRequestModel.status.in_(["completed", "failed"])
+            PendingRequestModel.status.in_(["completed", "failed", "rejected"])
         )
         completed_reqs = self.db.execute(stmt_completed).scalars().all()
         archived_completed = len(completed_reqs)

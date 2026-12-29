@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -105,6 +105,11 @@ class OperatorService:
             self.db.commit()
 
 
+# The key comes with every request, and the dashboard asks for news every few seconds.
+# Only a request after a break this long counts as signing in.
+SESSION_GAP = timedelta(minutes=15)
+
+
 class AuthenticationService:
     """Service for authenticating operators."""
 
@@ -112,6 +117,14 @@ class AuthenticationService:
         self.db = db
         self.repo = OperatorRepository(db)
         self.op_service = OperatorService(db)
+        self.is_new_session = False
+
+    def _signed_in(self, operator: OperatorModel) -> None:
+        """Note the time, and whether this starts a new session."""
+        now = datetime.now(UTC).replace(tzinfo=None)
+        previous = operator.last_login
+        self.is_new_session = previous is None or now - previous > SESSION_GAP
+        self.op_service.update_last_login(operator.id)
 
     def authenticate_api_key(self, api_key: str) -> OperatorModel | None:
         """Authenticate an API key and return the matching active operator.
@@ -129,7 +142,7 @@ class AuthenticationService:
             operator = self.repo.get_by_username(prefix)
             if operator:
                 if verify_api_key(operator.api_key_hash, api_key):
-                    self.op_service.update_last_login(operator.id)
+                    self._signed_in(operator)
                     return operator
                 return None
 
@@ -137,7 +150,7 @@ class AuthenticationService:
         operators = self.repo.list_operators()
         for operator in operators:
             if verify_api_key(operator.api_key_hash, api_key):
-                self.op_service.update_last_login(operator.id)
+                self._signed_in(operator)
                 return operator
 
         return None

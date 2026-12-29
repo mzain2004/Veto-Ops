@@ -1,16 +1,16 @@
-import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-
-const apiTarget = process.env.VITE_API_TARGET || 'http://43.106.28.134:9000'
+import { defineConfig } from 'vite'
 
 export default defineConfig({
+  // The proxy serves the built dashboard at /app
+  base: '/app/',
   plugins: [react()],
   server: {
     port: 5173,
+    // In development, /api goes to the proxy
     proxy: {
       '/api': {
-        target: apiTarget,
-        changeOrigin: true,
+        target: process.env.VETO_OPS_URL ?? 'http://localhost:9000',
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
     },

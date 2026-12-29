@@ -11,3 +11,6 @@ htmlcov/
 *.pyo
 *.pyd
 .env
+*.db
+frontend/node_modules
+frontend/dist

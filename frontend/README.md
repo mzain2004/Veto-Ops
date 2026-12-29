@@ -1,13 +1,18 @@
-# Veto Ops Control Room
+# Veto Ops dashboard
 
-Frontend for the approval workflow.
+Where a person approves or refuses what an AI agent wants to change. React and TypeScript, built with Vite.
 
 ```bash
-npm install
-# Optional: point at Alibaba ECS (default) or local backend
-# set VITE_API_TARGET=http://43.106.28.134:9000
-# set VITE_API_KEY=admin-api-key-12345
-npm run dev
+npm ci
+npm run dev      # http://localhost:5173/app/
+npm test
+npm run build    # the proxy then serves it at /app/
 ```
 
-Vite proxies `/api/*` to the FastAPI service. The UI falls back to demo queue data when the API is unavailable.
+In development, requests go to the proxy at `http://localhost:9000`. Set `VETO_OPS_URL` to use another one.
+
+You sign in with an operator's API key. It is kept in the browser tab and forgotten when the tab closes, and it is never part of the build.
+
+- `src/api.ts` is the only file that talks to the proxy.
+- `src/requests.ts` turns requests into words. It also makes hidden characters visible, so that a request can't look different from what it does.
+- `src/pages/` has one file for each page.

@@ -1,18 +1,17 @@
 """FastAPI application entrypoint for Veto Ops.
 
-Phase 1 provides the application shell, settings, structured logging, router
-registration, and health endpoints only.
-
-TODO: add zero-trust proxy middleware, MCP request interception, approval
-orchestration, and upstream forwarding in later phases.
+Creates the application, prepares the database, registers the routes, and serves
+the dashboard when it has been built.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import get_settings
@@ -43,10 +42,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Bootstrap default operator database records
     from app.database.bootstrap import bootstrap_database
     from app.database.connection import SessionLocal
+    from app.database.migrations import migrate
     from app.database.services import CleanupService
     from app.monitoring.cleanup_scheduler import cleanup_scheduler
 
     try:
+        migrate()
         with SessionLocal() as db:
             bootstrap_database(db)
             # Perform startup database cleanup
@@ -69,7 +70,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Veto Ops Proxy",
     version=__version__,
-    description="Phase 1 foundation for a zero-trust MCP execution guard.",
+    description="Holds changes that AI agents ask for until a person approves them.",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -81,6 +82,11 @@ app.add_middleware(TraceMiddleware)
 
 for router in routers:
     app.include_router(router)
+
+# The dashboard is only static files. It asks for an API key, like any other client.
+DASHBOARD = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if DASHBOARD.is_dir():
+    app.mount("/app", StaticFiles(directory=DASHBOARD, html=True), name="dashboard")
 
 
 @app.get("/", tags=["system"])

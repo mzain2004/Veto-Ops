@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database.models import (
@@ -74,6 +74,19 @@ class PendingRepository:
     def get_pending_approvals(self) -> list[PendingRequestModel]:
         stmt = select(PendingRequestModel).where(
             PendingRequestModel.status == "pending"
+        )
+        return list(self.db.execute(stmt).scalars().all())
+
+    def get_decided(self, limit: int = 200) -> list[PendingRequestModel]:
+        """Requests that somebody approved or rejected, latest first."""
+        decided_at = func.coalesce(
+            PendingRequestModel.rejected_at, PendingRequestModel.approved_at
+        )
+        stmt = (
+            select(PendingRequestModel)
+            .where(decided_at.is_not(None))
+            .order_by(decided_at.desc())
+            .limit(limit)
         )
         return list(self.db.execute(stmt).scalars().all())
 

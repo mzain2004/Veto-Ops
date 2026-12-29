@@ -20,6 +20,9 @@ from app.database.services import (
 from app.models import PendingRequest, RequestStatus
 from app.rpc_parser import parse_mcp_request
 
+# Nothing more can happen to a request with one of these states
+DECIDED = ("completed", "failed", "rejected", "archived")
+
 
 def time_store_op(func):  # type: ignore
     @functools.wraps(func)
@@ -172,7 +175,7 @@ class PendingRequestStore:
                     return None
 
                 # Return request only if status is not completed/archived
-                if model.status in ("completed", "archived"):
+                if model.status in ("completed", "rejected", "archived"):
                     return None
 
                 return _to_pydantic(model)
@@ -206,7 +209,11 @@ class PendingRequestStore:
             repo = PendingRepository(db)
             model = repo.get_by_nonce(nonce)
             # True as long as request is active and not completed/archived
-            return model is not None and model.status not in ("completed", "archived")
+            return model is not None and model.status not in (
+                "completed",
+                "rejected",
+                "archived",
+            )
 
     # -- New State Machine and Replay Protection Methods --
 
@@ -219,7 +226,7 @@ class PendingRequestStore:
             if model is None:
                 return None, "not_found"
 
-            if model.status in ("completed", "failed", "archived"):
+            if model.status in DECIDED:
                 return None, "already_processed"
 
             now = datetime.now(UTC).replace(tzinfo=None)
@@ -268,7 +275,7 @@ class PendingRequestStore:
                 model = repo.get_by_nonce(nonce)
                 if model is None:
                     return None, "not_found"
-                if model.status in ("completed", "failed", "archived"):
+                if model.status in DECIDED:
                     return None, "already_processed"
                 if _strip_tz(model.expires_at) <= now:
                     model.status = "expired"
@@ -317,6 +324,55 @@ class PendingRequestStore:
 
             db.commit()
             return None, "not_found"
+
+    @time_store_op
+    def reject(
+        self,
+        nonce: str,
+        operator_username: str,
+        operator_id: int | None = None,
+        reason: str = "",
+    ) -> tuple[str | None, str]:
+        """Atomically refuse a pending request, so that it can never run.
+
+        Returns the approval ID, or None and why the request can't be refused.
+        """
+        now = datetime.now(UTC).replace(tzinfo=None)
+        with SessionLocal() as db:
+            stmt = (
+                update(PendingRequestModel)
+                .where(
+                    PendingRequestModel.nonce == nonce,
+                    PendingRequestModel.status == "pending",
+                )
+                .values(
+                    status="rejected",
+                    rejected_at=now,
+                    rejected_by=operator_username,
+                    rejection_reason=reason or None,
+                )
+            )
+            refused = db.execute(stmt).rowcount > 0  # type: ignore[attr-defined]
+            model = PendingRepository(db).get_by_nonce(nonce)
+            if model is None:
+                return None, "not_found"
+            if not refused:
+                return None, "already_processed"
+
+            AuditService(db).log_event(
+                "REQUEST_REJECTED",
+                {
+                    "nonce": nonce,
+                    "approval_id": model.approval_id,
+                    "tool": model.tool,
+                    "reason": reason,
+                },
+                actor=operator_username,
+                operator_id=operator_id,
+            )
+            approval_id = model.approval_id
+            db.commit()
+            return approval_id, ""
 
     @time_store_op
     def mark_executing(self, nonce: str, operator_id: int | None = None) -> bool:

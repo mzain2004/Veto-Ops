@@ -170,14 +170,15 @@ def get_current_operator(
         operator_id=operator.id, operator_username=operator.username
     )
 
-    emit_audit_event(
-        db,
-        OperatorAuthenticated,
-        correlation_id=correlation_id,
-        operator_id=operator.id,
-        actor=operator.username,
-        status="authenticated",
-    )
+    if auth_service.is_new_session:
+        emit_audit_event(
+            db,
+            OperatorAuthenticated,
+            correlation_id=correlation_id,
+            operator_id=operator.id,
+            actor=operator.username,
+            status="authenticated",
+        )
 
     return operator
 
